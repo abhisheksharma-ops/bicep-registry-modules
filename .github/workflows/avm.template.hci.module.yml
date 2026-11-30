@@ -58,6 +58,15 @@ jobs:
           - friendlyName: Custom Security
             baselineName: CB.AVM.WAF.Security
     steps:
+      - name: "Refuse Azure identifiers in variables on forks"
+        shell: pwsh
+        env:
+          ID_VARIABLES_SET: ${{ vars.VALIDATE_SUBSCRIPTION_IDS != '' || vars.TEST_SUBSCRIPTION_IDS != '' || vars.VALIDATE_SUBSCRIPTION_ID != '' || vars.VALIDATE_TENANT_ID != '' || vars.VALIDATE_CLIENT_ID != '' || vars.VALIDATE_MANAGEMENT_GROUP_ID != '' || vars.ARM_MGMTGROUP_ID != '' }}
+        run: |
+          # Step headers print variables before log masks can apply, and fork logs are public.
+          if ($env:GITHUB_REPOSITORY -cne 'Azure/bicep-registry-modules' -and $env:ID_VARIABLES_SET -ceq 'true') {
+            throw 'Store subscription, tenant, client and management group IDs as environment secrets, not variables.'
+          }
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Set environment
@@ -92,6 +101,15 @@ jobs:
           - friendlyName: Security
             baselineName: Azure.Pillar.Security
     steps:
+      - name: "Refuse Azure identifiers in variables on forks"
+        shell: pwsh
+        env:
+          ID_VARIABLES_SET: ${{ vars.VALIDATE_SUBSCRIPTION_IDS != '' || vars.TEST_SUBSCRIPTION_IDS != '' || vars.VALIDATE_SUBSCRIPTION_ID != '' || vars.VALIDATE_TENANT_ID != '' || vars.VALIDATE_CLIENT_ID != '' || vars.VALIDATE_MANAGEMENT_GROUP_ID != '' || vars.ARM_MGMTGROUP_ID != '' }}
+        run: |
+          # Step headers print variables before log masks can apply, and fork logs are public.
+          if ($env:GITHUB_REPOSITORY -cne 'Azure/bicep-registry-modules' -and $env:ID_VARIABLES_SET -ceq 'true') {
+            throw 'Store subscription, tenant, client and management group IDs as environment secrets, not variables.'
+          }
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Set environment
@@ -121,6 +139,15 @@ jobs:
       deploymentMatrix: ${{ steps.hci-matrix.outputs.deploymentMatrix }}
       sharedScope: ${{ steps.deployment-matrix.outputs.sharedScope }}
     steps:
+      - name: "Refuse Azure identifiers in variables on forks"
+        shell: pwsh
+        env:
+          ID_VARIABLES_SET: ${{ vars.VALIDATE_SUBSCRIPTION_IDS != '' || vars.TEST_SUBSCRIPTION_IDS != '' || vars.VALIDATE_SUBSCRIPTION_ID != '' || vars.VALIDATE_TENANT_ID != '' || vars.VALIDATE_CLIENT_ID != '' || vars.VALIDATE_MANAGEMENT_GROUP_ID != '' || vars.ARM_MGMTGROUP_ID != '' }}
+        run: |
+          # Step headers print variables before log masks can apply, and fork logs are public.
+          if ($env:GITHUB_REPOSITORY -cne 'Azure/bicep-registry-modules' -and $env:ID_VARIABLES_SET -ceq 'true') {
+            throw 'Store subscription, tenant, client and management group IDs as environment secrets, not variables.'
+          }
       - name: "Checkout"
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

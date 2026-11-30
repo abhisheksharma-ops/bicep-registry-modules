@@ -49,6 +49,16 @@ jobs:
           if ($env:REMOVE_DEPLOYMENT -cne 'true') {
             throw 'Reserved Azure Local consumers require cleanup. Retained or uncertain test resources block reuse.'
           }
+      - name: "Refuse Azure identifiers in variables on forks"
+        if: ${{ !fromJson(inputs.testCase).e2eIgnore }}
+        shell: pwsh
+        env:
+          ID_VARIABLES_SET: ${{ vars.VALIDATE_SUBSCRIPTION_IDS != '' || vars.TEST_SUBSCRIPTION_IDS != '' || vars.VALIDATE_SUBSCRIPTION_ID != '' || vars.VALIDATE_TENANT_ID != '' || vars.VALIDATE_CLIENT_ID != '' || vars.VALIDATE_MANAGEMENT_GROUP_ID != '' || vars.ARM_MGMTGROUP_ID != '' }}
+        run: |
+          # Step headers print variables before log masks can apply, and fork logs are public.
+          if ($env:GITHUB_REPOSITORY -cne 'Azure/bicep-registry-modules' -and $env:ID_VARIABLES_SET -ceq 'true') {
+            throw 'Store subscription, tenant, client and management group IDs as environment secrets, not variables.'
+          }
       - name: "Report skipped deployment"
         if: ${{ fromJson(inputs.testCase).e2eIgnore }}
         shell: pwsh
@@ -88,10 +98,15 @@ jobs:
           if ($env:HCI_EXISTING_FOUNDATION -and [string]::IsNullOrWhiteSpace($env:HCI_LOG_MASKS)) {
             throw 'HCI_LOG_MASKS is required with HCI_EXISTING_FOUNDATION: list the names of the Azure Local instance that must not appear in public logs.'
           }
+          # Shorter masks would hide unrelated log text; an existing instance needs a maskable, neutral pool name.
+          $poolName = [string] $subscription.name
+          if ($env:HCI_EXISTING_FOUNDATION -and $poolName.Trim().Length -lt 4) {
+            throw 'Give the reserved subscription a neutral pool name of at least 4 characters.'
+          }
           # Mask before anything prints an identifier: the login step header shows the subscription it receives.
           Register-HciLogMask -AdditionalMasks $env:HCI_LOG_MASKS -Value (@(
-              [string] $subscription.id, [string] $subscription.name, [string] $env:VALIDATE_TENANT_ID, [string] $env:VALIDATE_CLIENT_ID
-            ) + @(Get-HciExistingFoundationMaskValue -ExistingFoundation $env:HCI_EXISTING_FOUNDATION))
+              [string] $subscription.id, [string] $env:VALIDATE_TENANT_ID, [string] $env:VALIDATE_CLIENT_ID
+            ) + @($poolName | Where-Object { $_.Trim().Length -ge 4 }) + @(Get-HciExistingFoundationMaskValue -ExistingFoundation $env:HCI_EXISTING_FOUNDATION))
           "subscriptionId=$($subscription.id)" >> $env:GITHUB_OUTPUT
       - name: "Log in to the reserved subscription"
         if: ${{ !fromJson(inputs.testCase).e2eIgnore }}

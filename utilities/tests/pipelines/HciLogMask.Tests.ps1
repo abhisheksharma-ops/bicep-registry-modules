@@ -51,7 +51,47 @@ Describe 'Azure Local CI log masks' {
         $script | Should -Match 'HCI_LOG_MASKS is required with HCI_EXISTING_FOUNDATION'
         $steps[$resolve].env.HCI_LOG_MASKS | Should -Be '${{ secrets.HCI_LOG_MASKS }}'
         foreach ($earlier in $steps[0..($resolve - 1)]) {
+            if ($earlier.name -eq 'Refuse Azure identifiers in variables on forks') { continue }
             ($earlier | ConvertTo-Json -Depth 10) | Should -Not -Match 'subscriptionId|SUBSCRIPTION_ID|TENANT_ID|CLIENT_ID|HCI_EXISTING_FOUNDATION'
+        }
+        $script | Should -Match 'neutral pool name of at least 4 characters'
+        $script | Should -Match ([regex]::Escape('@($poolName | Where-Object { $_.Trim().Length -ge 4 })'))
+    }
+
+    It 'Fails <job> in <workflow> first when Azure identifiers are variables on a fork' -ForEach @(
+        @{ workflow = 'avm.template.hci.consumer.yml'; job = 'job_module_deploy_validation' }
+        @{ workflow = 'avm.template.hci.module.yml'; job = 'job_psrule_must' }
+        @{ workflow = 'avm.template.hci.module.yml'; job = 'job_psrule_opt' }
+        @{ workflow = 'avm.template.hci.module.yml'; job = 'job_initialize_subscription_selection' }
+    ) {
+        Import-Module powershell-yaml -ErrorAction Stop
+        $definition = Get-Content -LiteralPath (Join-Path $RepoRootPath '.github' 'workflows' $workflow) -Raw | ConvertFrom-Yaml
+        $steps = @($definition.jobs[$job].steps)
+        $index = [array]::FindIndex($steps, [Predicate[object]] { param ($step) $step.name -eq 'Refuse Azure identifiers in variables on forks' })
+        $guard = $steps[$index]
+
+        $index | Should -BeGreaterOrEqual 0
+        foreach ($earlier in @($steps | Select-Object -First $index)) {
+            ($earlier | ConvertTo-Json -Depth 10) | Should -Not -Match 'vars\.|secrets\.'
+        }
+        $guard.name | Should -Be 'Refuse Azure identifiers in variables on forks'
+        $guard.if | Should -BeIn @($null, '${{ !fromJson(inputs.testCase).e2eIgnore }}')
+        @($guard.env.Keys) | Should -Be @('ID_VARIABLES_SET')
+        foreach ($name in 'VALIDATE_SUBSCRIPTION_IDS', 'TEST_SUBSCRIPTION_IDS', 'VALIDATE_SUBSCRIPTION_ID', 'VALIDATE_TENANT_ID', 'VALIDATE_CLIENT_ID', 'VALIDATE_MANAGEMENT_GROUP_ID', 'ARM_MGMTGROUP_ID') {
+            $guard.env.ID_VARIABLES_SET | Should -Match ([regex]::Escape("vars.$name != ''"))
+        }
+        # Only a boolean reaches the step header, never a variable's value.
+        $guard.env.ID_VARIABLES_SET -replace "vars\.\w+ != ''", '' -replace '\|\||\s|\$\{\{|\}\}', '' | Should -BeNullOrEmpty
+        $saved = $env:GITHUB_REPOSITORY
+        $env:ID_VARIABLES_SET = 'true'
+        try {
+            $env:GITHUB_REPOSITORY = 'neutral-owner/bicep-registry-modules'
+            { & ([scriptblock]::Create($guard.run)) } | Should -Throw '*environment secrets, not variables*'
+            $env:GITHUB_REPOSITORY = 'Azure/bicep-registry-modules'
+            { & ([scriptblock]::Create($guard.run)) } | Should -Not -Throw
+        } finally {
+            Remove-Item Env:\ID_VARIABLES_SET
+            $env:GITHUB_REPOSITORY = $saved
         }
     }
 
