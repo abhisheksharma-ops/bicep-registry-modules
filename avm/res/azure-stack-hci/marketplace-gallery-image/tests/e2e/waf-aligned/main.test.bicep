@@ -205,7 +205,7 @@ module testDeployment '../../../main.bicep' = {
       Purpose: 'MarketplaceGalleryImage'
     }
     version: {
-      name: '20348.2461.240510'
+      name: '20348.4830.260305'
     }
   }
 }
