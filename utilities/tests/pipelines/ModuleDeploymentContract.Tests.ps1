@@ -168,6 +168,14 @@ Describe 'Neutral module deployment data' {
         $data.ProtectedResourceIds | Should -Be @($protectedId)
     }
 
+    It 'Reads a deployment resource group that is retained' {
+        $retainedId = '/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/retained-neutral-fixture'
+        @{ retainedResourceGroupIds = @($retainedId); deploymentResourceGroupName = 'retained-neutral-fixture' } |
+            ConvertTo-Json | Set-Content -LiteralPath $dataPath
+
+        (Get-ModuleDeploymentData -FilePath $dataPath).DeploymentResourceGroupName | Should -Be 'retained-neutral-fixture'
+    }
+
     It 'Resolves a non-HCI fixture through ordinary ARM types without logging its secret' {
         @{
             parameterOverrides = @{
@@ -214,6 +222,10 @@ Describe 'Neutral module deployment data' {
         @{ kind = 'retention of a resource'; json = '{"retainedResourceGroupIds":["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/shared/providers/Microsoft.KeyVault/vaults/neutral"]}' }
         @{ kind = 'duplicate retention'; json = '{"retainedResourceGroupIds":["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/shared","/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/SHARED"]}' }
         @{ kind = 'protection inside retention'; json = '{"retainedResourceGroupIds":["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/shared"],"protectedResourceIds":["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/shared/providers/Microsoft.KeyVault/vaults/neutral"]}' }
+        @{ kind = 'deployment group that is not retained'; json = '{"deploymentResourceGroupName":"shared"}' }
+        @{ kind = 'deployment group outside the retained groups'; json = '{"retainedResourceGroupIds":["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/shared"],"deploymentResourceGroupName":"other"}' }
+        @{ kind = 'invalid deployment group name'; json = '{"retainedResourceGroupIds":["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/shared"],"deploymentResourceGroupName":"shared/../other"}' }
+        @{ kind = 'non-string deployment group'; json = '{"deploymentResourceGroupName":["shared"]}' }
     ) {
         $json | Set-Content -LiteralPath $dataPath
         $failure = $null

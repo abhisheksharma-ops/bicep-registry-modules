@@ -4,15 +4,17 @@ Read optional runner-local deployment parameters and cleanup protection.
 
 .PARAMETER FilePath
 JSON file containing parameterOverrides (parameter names mapped to strings),
-protectedResourceIds (exact subscription-scoped resource IDs) and retainedResourceGroupIds
-(exact resource group IDs whose deployed contents cleanup removes while keeping the groups).
+protectedResourceIds (exact subscription-scoped resource IDs), retainedResourceGroupIds
+(exact resource group IDs whose deployed contents cleanup removes while keeping the groups) and
+deploymentResourceGroupName (a retained group that a subscription-scope test is deployed into at
+resource-group scope, so the deployment needs no subscription-scope permission).
 An omitted file adds no data.
 #>
 function Get-ModuleDeploymentData {
     [CmdletBinding()]
     param ([string] $FilePath)
 
-    $result = @{ ParameterOverrides = @{}; ProtectedResourceIds = @(); RetainedResourceGroupIds = @() }
+    $result = @{ ParameterOverrides = @{}; ProtectedResourceIds = @(); RetainedResourceGroupIds = @(); DeploymentResourceGroupName = '' }
     if ([string]::IsNullOrEmpty($FilePath)) { return $result }
     if ([string]::IsNullOrWhiteSpace($FilePath) -or -not [IO.Path]::IsPathFullyQualified($FilePath) -or
         -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
@@ -29,8 +31,16 @@ function Get-ModuleDeploymentData {
         }
         $fields = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($property in $document.RootElement.EnumerateObject()) {
-            if ($property.Name -cnotin @('parameterOverrides', 'protectedResourceIds', 'retainedResourceGroupIds') -or -not $fields.Add($property.Name)) {
-                throw 'Deployment data permits only unique parameterOverrides, protectedResourceIds and retainedResourceGroupIds fields.'
+            if ($property.Name -cnotin @('parameterOverrides', 'protectedResourceIds', 'retainedResourceGroupIds', 'deploymentResourceGroupName') -or -not $fields.Add($property.Name)) {
+                throw 'Deployment data permits only unique parameterOverrides, protectedResourceIds, retainedResourceGroupIds and deploymentResourceGroupName fields.'
+            }
+            if ($property.Name -ceq 'deploymentResourceGroupName') {
+                $name = $property.Value.ValueKind -eq 'String' ? $property.Value.GetString() : $null
+                if ($name -isnot [string] -or $name -cnotmatch '^[-\w.()]{1,90}$' -or $name.EndsWith('.')) {
+                    throw 'The deployment resource group must be a valid resource group name.'
+                }
+                $result.DeploymentResourceGroupName = $name
+                continue
             }
             if ($property.Name -ceq 'parameterOverrides') {
                 if ($property.Value.ValueKind -ne 'Object') {
@@ -87,6 +97,12 @@ function Get-ModuleDeploymentData {
                     }).Count -gt 0) {
                 throw 'A retained resource group cannot contain protected resources.'
             }
+        }
+        # The deployment may not create or delete its resource group, so it must target a retained group.
+        if ($result.DeploymentResourceGroupName -and @($result.RetainedResourceGroupIds | Where-Object {
+                    ($_ -split '/')[-1] -ieq $result.DeploymentResourceGroupName
+                }).Count -ne 1) {
+            throw 'The deployment resource group must be one of the retained resource groups.'
         }
     } finally {
         $document.Dispose()

@@ -102,11 +102,13 @@ inputs:
     required: false
   deploymentDataFile:
     description: >-
-      Optional absolute runner-local JSON file containing parameterOverrides, protectedResourceIds and retainedResourceGroupIds.
+      Optional absolute runner-local JSON file containing parameterOverrides, protectedResourceIds, retainedResourceGroupIds and deploymentResourceGroupName.
       Overrides map declared parameter names to strings, using the ordinary CI ARM type conversions;
       arrays and objects are JSON-encoded strings. Overrides take precedence over CI inputs.
       Protected resource IDs apply to intermediate and final cleanup. Retained resource groups are never deleted:
-      cleanup removes their deployed contents only and makes no subscription-scope deletions. File values are not action outputs.
+      cleanup removes their deployed contents only and makes no subscription-scope deletions.
+      A deployment resource group, which must be retained, deploys a subscription-scope test into that existing group at
+      resource-group scope; its resourceGroupName parameter must name the same group. File values are not action outputs.
     default: ""
     required: false
   requireCompleteRemoval:
@@ -424,6 +426,18 @@ runs:
           foreach ($parameter in $ciParameters.GetEnumerator()) {
             $functionInput.AdditionalParameters[$parameter.Key] = $parameter.Value
           }
+          if ($deploymentData.DeploymentResourceGroupName) {
+            # Deploy into the existing group at resource-group scope; no subscription-scope permission is needed.
+            if ($functionInput.AdditionalParameters['resourceGroupName'] -cne $deploymentData.DeploymentResourceGroupName) {
+              throw 'The test''s resourceGroupName parameter must name the deployment resource group.'
+            }
+            . (Join-Path $env:GITHUB_WORKSPACE 'utilities' 'pipelines' 'sharedScripts' 'ConvertTo-ResourceGroupScopeTemplate.ps1')
+            $functionInput.TemplateFilePath = ConvertTo-ResourceGroupScopeTemplate -TemplateFilePath $moduleTestFilePath `
+              -OutputFilePath (Join-Path (Split-Path $moduleTestFilePath) 'main.test.resourcegroup.json')
+            $functionInput.ResourceGroupName = $deploymentData.DeploymentResourceGroupName
+            # The cmdlets would bind this to their own -ResourceGroupName; the converted template defaults it to the target group.
+            $functionInput.AdditionalParameters.Remove('resourceGroupName')
+          }
 
           Write-Verbose 'Invoke task with' -Verbose
           $logInput = $functionInput.Clone()
@@ -623,6 +637,10 @@ runs:
           }
           if ($deploymentData.RetainedResourceGroupIds.Count -gt 0) {
             $functionInput.RetainedResourceGroupIds = $deploymentData.RetainedResourceGroupIds
+          }
+          if ($deploymentData.DeploymentResourceGroupName) {
+            $functionInput.TemplateFilePath = Join-Path (Split-Path $functionInput.TemplateFilePath) 'main.test.resourcegroup.json'
+            $functionInput.ResourceGroupName = $deploymentData.DeploymentResourceGroupName
           }
 
           $tracking = @{
