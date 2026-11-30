@@ -71,12 +71,23 @@ jobs:
           MODULE_PATH: ${{ inputs.modulePath }}
           TEST_CASE: ${{ inputs.testCase }}
           TEST_SUBSCRIPTION_IDS: ${{ vars.VALIDATE_SUBSCRIPTION_IDS || vars.TEST_SUBSCRIPTION_IDS || secrets.VALIDATE_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS }}
+          VALIDATE_TENANT_ID: ${{ vars.VALIDATE_TENANT_ID || secrets.VALIDATE_TENANT_ID }}
+          VALIDATE_CLIENT_ID: ${{ vars.VALIDATE_CLIENT_ID || secrets.VALIDATE_CLIENT_ID }}
+          HCI_LOG_MASKS: ${{ secrets.HCI_LOG_MASKS }}
+          HCI_EXISTING_FOUNDATION: ${{ secrets.HCI_EXISTING_FOUNDATION }}
         run: |
           $ErrorActionPreference = 'Stop'
-          . (Join-Path $env:GITHUB_WORKSPACE 'utilities' 'pipelines' 'sharedScripts' 'HciTestEnvironment.ps1')
+          . (Join-Path $env:GITHUB_WORKSPACE 'utilities' 'pipelines' 'sharedScripts' 'HciExternalEnvironment.ps1')
           $testCase = ConvertFrom-Json -InputObject $env:TEST_CASE -AsHashtable
           $subscription = Get-HciTestSubscription -ModulePath $env:MODULE_PATH -TestSubscriptionIds $env:TEST_SUBSCRIPTION_IDS `
             -SubscriptionIndex $testCase.subscriptionIndex -SubscriptionKey $testCase.subscriptionKey -RepoRootPath $env:GITHUB_WORKSPACE
+          if ($env:HCI_EXISTING_FOUNDATION -and [string]::IsNullOrWhiteSpace($env:HCI_LOG_MASKS)) {
+            throw 'HCI_LOG_MASKS is required with HCI_EXISTING_FOUNDATION: list the names of the Azure Local instance that must not appear in public logs.'
+          }
+          # Mask before anything prints an identifier: the login step header shows the subscription it receives.
+          Register-HciLogMask -AdditionalMasks $env:HCI_LOG_MASKS -Value (@(
+              [string] $subscription.id, [string] $subscription.name, [string] $env:VALIDATE_TENANT_ID, [string] $env:VALIDATE_CLIENT_ID
+            ) + @(Get-HciExistingFoundationMaskValue -ExistingFoundation $env:HCI_EXISTING_FOUNDATION))
           "subscriptionId=$($subscription.id)" >> $env:GITHUB_OUTPUT
       - name: "Log in to the reserved subscription"
         if: ${{ !fromJson(inputs.testCase).e2eIgnore }}

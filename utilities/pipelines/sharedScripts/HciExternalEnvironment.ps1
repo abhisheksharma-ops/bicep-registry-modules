@@ -12,6 +12,32 @@ In this mode the CI doesn't build or own the Azure Local foundation. An administ
 The CI never creates or deletes resource groups, and it needs no subscription-scope permission.
 #>
 
+function Get-HciExistingFoundationMaskValue {
+    # The identifiers of an existing Azure Local instance that must not appear in public logs.
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param ([string] $ExistingFoundation)
+
+    if ([string]::IsNullOrWhiteSpace($ExistingFoundation)) { return @() }
+    try {
+        $foundation = ConvertFrom-Json -InputObject $ExistingFoundation -AsHashtable -ErrorAction Stop
+    } catch {
+        return @()
+    }
+    if ($foundation -isnot [System.Collections.IDictionary]) { return @() }
+    $values = [System.Collections.Generic.List[string]]::new()
+    $id = $foundation.customLocationResourceId
+    if ($id -is [string] -and $id) {
+        $values.Add($id)
+        if ($id -match '/resourceGroups/(?<group>[^/]+)/.*/customLocations/(?<name>[^/]+)$') {
+            $values.Add($Matches.group)
+            $values.Add($Matches.name)
+        }
+    }
+    if ($foundation.vSwitchName -is [string] -and $foundation.vSwitchName) { $values.Add($foundation.vSwitchName) }
+    return $values.ToArray()
+}
+
 function Get-HciExternalEnvironmentConfig {
     [CmdletBinding()]
     param ([Parameter(Mandatory)] [string] $RepoRootPath)

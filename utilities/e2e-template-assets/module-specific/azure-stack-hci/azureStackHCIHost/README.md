@@ -52,6 +52,7 @@ Instead of the nested environment that `platform.hci.prepare.yml` builds, the mo
 1. A control resource group named as `controlResourceGroupName` in `environment.json`, with the tags `avm-environment=azure-local-external`, `avm-state=Idle` and `avm-active-owner` (empty). The CI uses these tags as a lock, so only one test runs at a time.
 1. An empty test resource group `rg-avm-ci-azure-local-test` in the region of `environment.json`. Every test deploys into it at resource-group scope, and cleanup empties it again.
 1. The environment secret `HCI_EXISTING_FOUNDATION`: a JSON object with `customLocationResourceId` and `vSwitchName` of the existing instance, and optionally `kubernetesVersion`. The custom location must be in the test subscription and outside the two CI groups.
+1. The environment secret `HCI_LOG_MASKS`: one name per line (at least 4 characters each) that must never appear in public logs, such as the instance's cluster, node, domain and resource bridge names. The consumer refuses to run without it. It also masks the subscription, tenant and client IDs, the subscription's name in the pool, and the custom location and virtual switch names, in their original, lower and upper case.
 1. Custom roles for the CI identity, with explicit actions only:
    - On the control group: `Microsoft.Resources/subscriptions/resourceGroups/read` and `Microsoft.Resources/tags/write`.
    - On the custom location only: `Microsoft.ExtendedLocation/customLocations/read` and `Microsoft.ExtendedLocation/customLocations/deploy/action`.
