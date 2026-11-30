@@ -54,4 +54,11 @@ Describe 'Azure Local CI log masks' {
             ($earlier | ConvertTo-Json -Depth 10) | Should -Not -Match 'subscriptionId|SUBSCRIPTION_ID|TENANT_ID|CLIENT_ID|HCI_EXISTING_FOUNDATION'
         }
     }
+
+    It 'Stops a hung consumer job after 4 hours' {
+        Import-Module powershell-yaml -ErrorAction Stop
+        $workflow = Get-Content -LiteralPath (Join-Path $RepoRootPath '.github' 'workflows' 'avm.template.hci.consumer.yml') -Raw | ConvertFrom-Yaml
+
+        $workflow.jobs.job_module_deploy_validation['timeout-minutes'] | Should -Be 240
+    }
 }

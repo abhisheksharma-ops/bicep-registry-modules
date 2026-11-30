@@ -27,6 +27,8 @@ jobs:
     name: "Deploy [${{ fromJson(inputs.testCase).name }}] on [${{ fromJson(inputs.testCase).subscriptionName }}]"
     environment: avm-validation
     runs-on: ubuntu-latest
+    # A hung test stops early; the environment lock stays taken until an operator confirms cleanup.
+    timeout-minutes: 240
     permissions:
       contents: read
       id-token: write
