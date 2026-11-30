@@ -1,0 +1,21 @@
+{
+  "bicep": {
+    "version": "0.49.2",
+    "linuxX64Sha256": "0ab9de90c2493f206f8281bae74f9ee2d5ed3605548dab1adf41fef185e1f7c5"
+  },
+  "powerShellModules": {
+    "Avm.Authoring": "1.5.0",
+    "Az.Accounts": "5.5.5",
+    "Az.CognitiveServices": "1.17.1",
+    "Az.Compute": "11.12.0",
+    "Az.DataProtection": "3.1.1",
+    "Az.KeyVault": "6.6.2",
+    "Az.MachineLearningServices": "2.0.0",
+    "Az.Monitor": "8.1.0",
+    "Az.OperationalInsights": "3.4.1",
+    "Az.RecoveryServices": "7.16.0",
+    "Az.Resources": "10.2.3",
+    "Az.Subscription": "0.12.0",
+    "powershell-yaml": "0.4.2"
+  }
+}

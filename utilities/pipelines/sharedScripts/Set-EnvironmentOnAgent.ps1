@@ -189,26 +189,50 @@ function Install-CustomModule {
 
 <#
 .SYNOPSIS
-Installs the latest Bicep CLI after validating the downloaded executable.
+Installs the latest or a pinned Bicep CLI after validating the downloaded executable.
 
 .DESCRIPTION
 Keeps the installed compiler until the official Linux x64 download passes a version check.
+With a pinned version, the download must also match its SHA-256 digest and report that version.
 Download, validation, and installation failures terminate the command.
+
+.PARAMETER Version
+Optional. The exact Bicep CLI version to install. Requires Sha256.
+
+.PARAMETER Sha256
+Optional. The SHA-256 digest of the pinned version's Linux x64 executable.
 
 .EXAMPLE
 Install-BicepCli
+
+.EXAMPLE
+Install-BicepCli -Version '0.49.2' -Sha256 '0ab9de90c2493f206f8281bae74f9ee2d5ed3605548dab1adf41fef185e1f7c5'
 #>
 function Install-BicepCli {
     [CmdletBinding()]
-    param()
+    param(
+        [ValidatePattern('^(\d+\.\d+\.\d+)?$')] [string] $Version,
+        [ValidatePattern('^([0-9a-f]{64})?$')] [string] $Sha256
+    )
 
     $ErrorActionPreference = 'Stop'
     $PSNativeCommandUseErrorActionPreference = $false
+    if ([string]::IsNullOrEmpty($Version) -ne [string]::IsNullOrEmpty($Sha256)) {
+        throw 'A pinned Bicep CLI version requires its SHA-256 digest, and a digest requires its version.'
+    }
+    $uri = $Version ? "https://github.com/Azure/bicep/releases/download/v$Version/bicep-linux-x64" : 'https://github.com/Azure/bicep/releases/latest/download/bicep-linux-x64'
     $candidate = New-TemporaryFile
     try {
-        $diagnostics = curl --fail --location --silent --show-error --output $candidate.FullName 'https://github.com/Azure/bicep/releases/latest/download/bicep-linux-x64' 2>&1
+        $diagnostics = curl --fail --location --silent --show-error --output $candidate.FullName $uri 2>&1
         if ($LASTEXITCODE -ne 0) {
             throw "Bicep CLI download failed with exit code ${LASTEXITCODE}: $($diagnostics -join [Environment]::NewLine)"
+        }
+        if ($Sha256) {
+            # Never run a pinned download that differs from the published executable.
+            $digest = (Get-FileHash -LiteralPath $candidate.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($digest -cne $Sha256) {
+                throw "The Bicep CLI $Version download does not match its pinned SHA-256 digest."
+            }
         }
 
         $diagnostics = chmod +x $candidate.FullName 2>&1
@@ -220,7 +244,8 @@ function Install-BicepCli {
         if ($LASTEXITCODE -ne 0) {
             throw "Bicep CLI candidate validation failed with exit code ${LASTEXITCODE}: $($candidateVersion -join [Environment]::NewLine)"
         }
-        if (($candidateVersion -join [Environment]::NewLine) -notmatch '^Bicep CLI version \d+\.\d+\.\d+\b') {
+        $expectedVersion = $Version ? [regex]::Escape($Version) : '\d+\.\d+\.\d+'
+        if (($candidateVersion -join [Environment]::NewLine) -notmatch "^Bicep CLI version $expectedVersion\b") {
             throw "Bicep CLI candidate returned an unexpected version: $($candidateVersion -join [Environment]::NewLine)"
         }
 
@@ -273,6 +298,12 @@ Optional. The PowerShell modules that should be installed on the agent.
 .PARAMETER InstallLatestPwshVersion
 Optional. Enable to install the latest PowerShell version
 
+.PARAMETER BicepVersion
+Optional. Install this exact Bicep CLI version instead of the latest. Requires BicepSha256.
+
+.PARAMETER BicepSha256
+Optional. The SHA-256 digest of the pinned Bicep CLI's Linux x64 executable.
+
 .EXAMPLE
 Set-EnvironmentOnAgent
 
@@ -295,7 +326,13 @@ function Set-EnvironmentOnAgent {
         [Hashtable[]] $PSModules = @(),
 
         [Parameter(Mandatory = $false)]
-        [switch] $InstallLatestPwshVersion
+        [switch] $InstallLatestPwshVersion,
+
+        [Parameter(Mandatory = $false)]
+        [string] $BicepVersion,
+
+        [Parameter(Mandatory = $false)]
+        [string] $BicepSha256
     )
 
     ############################
@@ -332,8 +369,13 @@ function Set-EnvironmentOnAgent {
     Write-Verbose 'Preinstalled Bicep CLI version:' -Verbose
     bicep --version
 
-    Write-Verbose ('Install latest Bicep CLI') -Verbose
-    Install-BicepCli
+    if ($BicepVersion) {
+        Write-Verbose ('Install pinned Bicep CLI [{0}]' -f $BicepVersion) -Verbose
+        Install-BicepCli -Version $BicepVersion -Sha256 $BicepSha256
+    } else {
+        Write-Verbose ('Install latest Bicep CLI') -Verbose
+        Install-BicepCli
+    }
 
     ###############################
     ##   Install Extensions CLI   #

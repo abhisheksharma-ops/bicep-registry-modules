@@ -959,6 +959,45 @@ Describe 'Bicep CLI installation' {
         Test-Path -LiteralPath $candidatePath | Should -BeFalse
     }
 
+    Context 'Pinned version' {
+        BeforeEach {
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($script:validContents)
+            $script:validDigest = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        }
+
+        It 'Downloads the pinned release and promotes it after the digest and version match' {
+            Set-EnvironmentOnAgent -BicepVersion '1.2.3' -BicepSha256 $script:validDigest | Out-Null
+
+            Should -Invoke curl -Times 1 -Exactly -ParameterFilter {
+                ($args -join '|') -eq "--fail|--location|--silent|--show-error|--output|$candidatePath|https://github.com/Azure/bicep/releases/download/v1.2.3/bicep-linux-x64"
+            }
+            Get-Content -LiteralPath $script:installedPath -Raw | Should -BeExactly $script:validContents
+        }
+
+        It 'Never runs a download that does not match the pinned digest' {
+            { Set-EnvironmentOnAgent -BicepVersion '1.2.3' -BicepSha256 ('0' * 64) } | Should -Throw '*does not match its pinned SHA-256 digest*'
+
+            Should -Invoke chmod -Times 0 -Exactly
+            Should -Invoke Invoke-BicepCandidateFixture -Times 0 -Exactly
+            Should -Invoke sudo -Times 0 -Exactly
+            Get-Content -LiteralPath $script:installedPath -Raw | Should -BeExactly $script:preinstalledContents
+            Test-Path -LiteralPath $candidatePath | Should -BeFalse
+        }
+
+        It 'Rejects a download that reports another version' {
+            { Set-EnvironmentOnAgent -BicepVersion '9.9.9' -BicepSha256 $script:validDigest } | Should -Throw '*unexpected version*'
+
+            Should -Invoke sudo -Times 0 -Exactly
+            Get-Content -LiteralPath $script:installedPath -Raw | Should -BeExactly $script:preinstalledContents
+        }
+
+        It 'Requires the digest together with the version' {
+            { Set-EnvironmentOnAgent -BicepVersion '1.2.3' } | Should -Throw '*requires its SHA-256 digest*'
+
+            Should -Invoke curl -Times 0 -Exactly
+        }
+    }
+
     It 'Does not hide the download failure when temporary file cleanup also fails' {
         $script:downloadExitCode = 22
         $script:downloadDiagnostics = 'Download failure fixture'
@@ -983,5 +1022,24 @@ Describe 'Bicep CLI installation' {
         Get-Content -LiteralPath $script:installedPath -Raw | Should -BeExactly $script:preinstalledContents
         Should -Invoke curl -Times 0 -Exactly
         Should -Invoke sudo -Times 0 -Exactly
+    }
+}
+
+Describe 'Pinned tools for jobs with Azure credentials' {
+    It 'Pins every PowerShell module the setup action can install, and the consumer uses the pins' {
+        Import-Module powershell-yaml -ErrorAction Stop
+        $action = Get-Content -LiteralPath (Join-Path $RepoRootPath '.github' 'actions' 'templates' 'avm-setEnvironment' 'action.yml') -Raw | ConvertFrom-Yaml
+        $script = ($action.runs.steps | Where-Object { $_.name -eq 'Setup agent' }).run
+        $installed = @([regex]::Matches($script, "Name = '(?<name>[^']+)'") | ForEach-Object { $_.Groups['name'].Value } | Sort-Object -Unique)
+        $pinsPath = 'utilities/e2e-template-assets/module-specific/azure-stack-hci/pinned-tools.json'
+        $pins = Get-Content -LiteralPath (Join-Path $RepoRootPath $pinsPath) -Raw | ConvertFrom-Json -AsHashtable
+        $consumer = Get-Content -LiteralPath (Join-Path $RepoRootPath '.github' 'workflows' 'avm.template.hci.consumer.yml') -Raw | ConvertFrom-Yaml
+        $setup = $consumer.jobs.job_module_deploy_validation.steps | Where-Object { $_.uses -eq './.github/actions/templates/avm-setEnvironment' }
+
+        $installed.Count | Should -BeGreaterThan 0
+        foreach ($name in $installed) { $pins.powerShellModules[$name] | Should -Match '^\d+\.\d+\.\d+$' -Because "module [$name] must be pinned" }
+        $pins.bicep.version | Should -Match '^\d+\.\d+\.\d+$'
+        $pins.bicep.linuxX64Sha256 | Should -Match '^[0-9a-f]{64}$'
+        $setup.with.toolPinsFile | Should -Be $pinsPath
     }
 }

@@ -26,6 +26,13 @@ inputs:
     description: 'Set "true" to setup runner with PowerShell modules needed for custom resource removal'
     default: "true"
     required: false
+  toolPinsFile:
+    description: >-
+      Optional repository-relative JSON file with an exact version for every PowerShell module this action installs
+      and a Bicep CLI version with its SHA-256 digest. Jobs that receive Azure credentials use it so that no unreviewed
+      tool version runs with them. Empty installs the latest versions.
+    default: ""
+    required: false
 
 runs:
   using: "composite"
@@ -34,6 +41,8 @@ runs:
     # ---------------
     - name: "Setup agent"
       shell: pwsh
+      env:
+        TOOL_PINS_FILE: ${{ inputs.toolPinsFile }}
       run: |
         # Grouping task logs
         Write-Output '::group::Setup agent'
@@ -67,6 +76,18 @@ runs:
         }
 
         # Set agent up
-        Set-EnvironmentOnAgent -PSModules $modules
+        $agentInput = @{ PSModules = $modules }
+        if (-not [string]::IsNullOrEmpty($env:TOOL_PINS_FILE)) {
+          $pins = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $env:TOOL_PINS_FILE) -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable
+          foreach ($module in $modules) {
+            if (-not $pins.powerShellModules.Contains($module.Name)) {
+              throw "The tool pins file has no version for PowerShell module [$($module.Name)]."
+            }
+            $module.Version = $pins.powerShellModules[$module.Name]
+          }
+          $agentInput.BicepVersion = $pins.bicep.version
+          $agentInput.BicepSha256 = $pins.bicep.linuxX64Sha256
+        }
+        Set-EnvironmentOnAgent @agentInput
 
         Write-Output '::endgroup::'

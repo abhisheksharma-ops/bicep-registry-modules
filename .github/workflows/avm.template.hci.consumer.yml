@@ -65,6 +65,8 @@ jobs:
         uses: ./.github/actions/templates/avm-setEnvironment
         with:
           removeDeployment: "true"
+          # This job receives Azure credentials: install only reviewed tool versions.
+          toolPinsFile: utilities/e2e-template-assets/module-specific/azure-stack-hci/pinned-tools.json
       - name: "Resolve the pinned reserved subscription"
         id: subscription
         if: ${{ !fromJson(inputs.testCase).e2eIgnore }}
