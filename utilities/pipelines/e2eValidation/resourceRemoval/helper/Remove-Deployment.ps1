@@ -1,9 +1,12 @@
+. (Join-Path $PSScriptRoot 'Get-TemplateApiVersionMap.ps1')
+
 function Test-CleanupResourceAbsent {
     [CmdletBinding()]
     [OutputType([bool])]
     param (
         [Parameter(Mandatory)] [string] $ResourceId,
-        [switch] $AllowDeletingDeployment
+        [switch] $AllowDeletingDeployment,
+        [string] $ApiVersion
     )
 
     $isGroup = $ResourceId -match '^/subscriptions/[^/]+/resourceGroups/[^/]+$'
@@ -61,7 +64,10 @@ function Test-CleanupResourceAbsent {
     }
 
     try {
-        $resources = @(Get-AzResource -ResourceId $ResourceId -ErrorAction Stop)
+        # A known API version avoids the subscription-scope provider lookup Get-AzResource does otherwise.
+        $lookup = @{ ResourceId = $ResourceId; ErrorAction = 'Stop' }
+        if ($ApiVersion) { $lookup.ApiVersion = $ApiVersion }
+        $resources = @(Get-AzResource @lookup)
     } catch {
         $record = $_
         $status = $record.Exception.Response.StatusCode ?? $record.Exception.HttpStatus
@@ -109,7 +115,8 @@ function Complete-DeploymentRemoval {
         [string[]] $DeploymentIds = @(),
         [hashtable] $DeploymentNamesById = @{},
         [string[]] $PendingDeletionDeploymentIds = @(),
-        [switch] $KeepSubscriptionDeploymentRecords
+        [switch] $KeepSubscriptionDeploymentRecords,
+        [hashtable] $ApiVersionMap = @{}
     )
 
     $removedNames = [System.Collections.Generic.List[string]]::new()
@@ -121,7 +128,9 @@ function Complete-DeploymentRemoval {
             if (@($absentParents | Where-Object { $resourceId.StartsWith("$_/", [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0) {
                 continue
             }
-            if (-not (Test-CleanupResourceAbsent -ResourceId $resourceId)) {
+            $lookup = @{ ResourceId = $resourceId }
+            if ($ApiVersionMap.Count -gt 0) { $lookup.ApiVersion = Get-CleanupApiVersion -ResourceId $resourceId -ApiVersionMap $ApiVersionMap }
+            if (-not (Test-CleanupResourceAbsent @lookup)) {
                 throw "Resource [$resourceId] still exists after cleanup; regional relocation is blocked."
             }
             $absentParents.Add($resourceId)
@@ -368,8 +377,11 @@ function Remove-Deployment {
         }
 
         [array] $deployedTargetResources = $deployedTargetResources | Select-Object -Unique
+        $apiVersions = @{}
         if ($RetainedResourceGroupIds.Count -gt 0) {
             [array] $deployedTargetResources = @($deployedTargetResources | Where-Object { $_ -notin $RetainedResourceGroupIds })
+            # Cleanup that may only work inside resource groups uses the template's API versions.
+            if ($TemplateFilePath) { $apiVersions = Get-TemplateApiVersionMap -TemplateFilePath $TemplateFilePath }
         }
 
         foreach ($protectedId in $ProtectedResourceIds) {
@@ -402,6 +414,7 @@ function Remove-Deployment {
             }
             if ($RetainedResourceGroupIds.Count -gt 0) {
                 $completionInput.KeepSubscriptionDeploymentRecords = $true
+                $completionInput.ApiVersionMap = $apiVersions
             }
             foreach ($name in $originalDeploymentNames) {
                 $id = Get-DeploymentResourceId -Scope $deploymentScope -Name $name -SubscriptionId $azContext.Subscription.Id `
@@ -481,7 +494,7 @@ function Remove-Deployment {
         if ($resourcesToRemove.Count -gt 0) {
             if ($PSCmdlet.ShouldProcess(('[{0}] resources' -f (($resourcesToRemove -is [array]) ? $resourcesToRemove.Count : 1)), 'Remove')) {
                 $removalInput = @{ ResourcesToRemove = $resourcesToRemove; RequireCompleteRemoval = $RequireCompleteRemoval }
-                if ($RetainedResourceGroupIds.Count -gt 0) { $removalInput.SkipPostRemoval = $true }
+                if ($RetainedResourceGroupIds.Count -gt 0) { $removalInput.SkipPostRemoval = $true; $removalInput.ApiVersionMap = $apiVersions }
                 Remove-ResourceList @removalInput
             }
         } else {

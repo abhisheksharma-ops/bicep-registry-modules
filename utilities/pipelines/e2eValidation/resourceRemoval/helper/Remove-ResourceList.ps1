@@ -15,6 +15,9 @@ Optional. Preserve each resource's subscription context and require complete pos
 .PARAMETER SkipPostRemoval
 Optional. Leave soft-deleted copies and other post-removal artifacts in place. Purging and listing them needs subscription-wide permissions.
 
+.PARAMETER ApiVersionMap
+Optional. Resource types mapped to API versions for removal, so no subscription-scope provider lookup is needed.
+
 .EXAMPLE
 Remove-ResourceListInner -ResourcesToRemove @( @{ Type = 'Microsoft.Storage/storageAccounts'; ResourceId = 'subscriptions/.../storageAccounts/resourceName' } )
 #>
@@ -29,7 +32,10 @@ function Remove-ResourceListInner {
         [switch] $RequireCompleteRemoval,
 
         [Parameter()]
-        [switch] $SkipPostRemoval
+        [switch] $SkipPostRemoval,
+
+        [Parameter()]
+        [hashtable] $ApiVersionMap = @{}
     )
 
     begin {
@@ -38,6 +44,7 @@ function Remove-ResourceListInner {
         # Load functions
         . (Join-Path $PSScriptRoot 'Invoke-ResourceRemoval.ps1')
         . (Join-Path $PSScriptRoot 'Invoke-ResourcePostRemoval.ps1')
+        . (Join-Path $PSScriptRoot 'Get-TemplateApiVersionMap.ps1')
         . (Join-Path $PSScriptRoot '..' '..' '..' 'sharedScripts' 'Get-DeploymentErrorKind.ps1')
     }
 
@@ -71,7 +78,11 @@ function Remove-ResourceListInner {
                     Write-Verbose ('[-] Removing resource [{0}] of type [{1}]' -f $resourceName, $resource.type) -Verbose
                     try {
                         if ($PSCmdlet.ShouldProcess(('Resource [{0}]' -f $resource.resourceId), 'Remove')) {
-                            Invoke-ResourceRemoval -Type $resource.type -ResourceId $resource.resourceId
+                            $removalInput = @{ Type = $resource.type; ResourceId = $resource.resourceId }
+                            if ($ApiVersionMap.Count -gt 0) {
+                                $removalInput.ApiVersion = Get-CleanupApiVersion -ResourceId $resource.resourceId -ApiVersionMap $ApiVersionMap
+                            }
+                            Invoke-ResourceRemoval @removalInput
                         }
 
                         # If we removed a parent remove its children
@@ -139,6 +150,9 @@ Optional. Use strict post-removal handling and restore subscription context befo
 .PARAMETER SkipPostRemoval
 Optional. Leave soft-deleted copies and other post-removal artifacts in place. Purging and listing them needs subscription-wide permissions.
 
+.PARAMETER ApiVersionMap
+Optional. Resource types mapped to API versions for removal, so no subscription-scope provider lookup is needed.
+
 .EXAMPLE
 Remove-ResourceList @( @{ Type = 'Microsoft.Storage/storageAccounts'; ResourceId = 'subscriptions/.../storageAccounts/resourceName' } )
 
@@ -161,7 +175,10 @@ function Remove-ResourceList {
         [switch] $RequireCompleteRemoval,
 
         [Parameter()]
-        [switch] $SkipPostRemoval
+        [switch] $SkipPostRemoval,
+
+        [Parameter()]
+        [hashtable] $ApiVersionMap = @{}
     )
 
     $removalRetryCount = 1
@@ -169,9 +186,9 @@ function Remove-ResourceList {
 
     do {
         if ($PSCmdlet.ShouldProcess(("[{0}] Resource(s) with a maximum of [$removalRetryLimit] attempts." -f (($resourcesToRetry -is [array]) ? $resourcesToRetry.Count : 1)), 'Remove')) {
-            $resourcesToRetry = Remove-ResourceListInner -ResourcesToRemove $resourcesToRetry -RequireCompleteRemoval:$RequireCompleteRemoval -SkipPostRemoval:$SkipPostRemoval
+            $resourcesToRetry = Remove-ResourceListInner -ResourcesToRemove $resourcesToRetry -RequireCompleteRemoval:$RequireCompleteRemoval -SkipPostRemoval:$SkipPostRemoval -ApiVersionMap $ApiVersionMap
         } else {
-            Remove-ResourceListInner -ResourcesToRemove $resourcesToRemove -SkipPostRemoval:$SkipPostRemoval -WhatIf
+            Remove-ResourceListInner -ResourcesToRemove $resourcesToRemove -SkipPostRemoval:$SkipPostRemoval -ApiVersionMap $ApiVersionMap -WhatIf
         }
 
         if (-not $resourcesToRetry) {

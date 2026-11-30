@@ -11,6 +11,10 @@ Mandatory. The resourceID of the resource to remove
 .PARAMETER Type
 Mandatory. The type of the resource to remove
 
+.PARAMETER ApiVersion
+Optional. The API version for the default removal. Without it, Remove-AzResource reads the resource provider's
+API versions from the subscription, which needs a subscription-scope permission.
+
 .EXAMPLE
 Invoke-ResourceRemoval -Type 'Microsoft.Insights/diagnosticSettings' -ResourceId '/subscriptions/.../resourceGroups/validation-rg/providers/Microsoft.Network/networkInterfaces/sxx-vm-linux-001-nic-01/providers/Microsoft.Insights/diagnosticSettings/sxx-vm-linux-001-nic-01-diagnosticSettings'
 
@@ -24,7 +28,10 @@ function Invoke-ResourceRemoval {
         [string] $ResourceId,
 
         [Parameter(Mandatory = $true)]
-        [string] $Type
+        [string] $Type,
+
+        [Parameter()]
+        [string] $ApiVersion
     )
     if (
         $Type -eq 'Microsoft.Authorization/roleAssignments' -and
@@ -660,7 +667,10 @@ function Invoke-ResourceRemoval {
         ### CODE LOCATION: Add custom removal action here
         default {
             if ($PSCmdlet.ShouldProcess("Resource with ID [$ResourceId]", 'Remove')) {
-                $null = Remove-AzResource -ResourceId $ResourceId -Force -ErrorAction 'Stop'
+                # A known API version avoids the subscription-scope provider lookup Remove-AzResource does otherwise.
+                $removalInput = @{ ResourceId = $ResourceId; Force = $true; ErrorAction = 'Stop' }
+                if ($ApiVersion) { $removalInput.ApiVersion = $ApiVersion }
+                $null = Remove-AzResource @removalInput
             }
         }
     }
