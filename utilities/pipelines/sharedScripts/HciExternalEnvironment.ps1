@@ -245,3 +245,164 @@ function Exit-HciExternalEnvironment {
     }
     Set-HciExternalState -Context $Context -Values @{ 'avm-state' = 'Idle'; 'avm-active-owner' = '' }
 }
+
+function Split-HciArmArgument {
+    # Split the arguments of an ARM function call at top-level commas, outside quotes and brackets.
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param ([Parameter(Mandatory)] [AllowEmptyString()] [string] $Text)
+
+    $parts = [System.Collections.Generic.List[string]]::new()
+    $depth = 0; $quoted = $false; $start = 0
+    for ($index = 0; $index -lt $Text.Length; $index++) {
+        $character = $Text[$index]
+        if ($character -eq "'") { $quoted = -not $quoted; continue }
+        if ($quoted) { continue }
+        if ($character -in '(', '[') { $depth++ } elseif ($character -in ')', ']') { $depth-- }
+        elseif ($character -eq ',' -and $depth -eq 0) { $parts.Add($Text.Substring($start, $index - $start).Trim()); $start = $index + 1 }
+    }
+    $parts.Add($Text.Substring($start).Trim())
+    return $parts.ToArray()
+}
+
+function Test-HciConditionFalse {
+    # True only when the condition is certainly false, given parameters known to be null or not null.
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)] [string] $Expression,
+        [Parameter(Mandatory)] [hashtable] $Known
+    )
+
+    $text = $Expression.Trim()
+    if ($text.StartsWith('[') -and $text.EndsWith(']')) { $text = $text.Substring(1, $text.Length - 2).Trim() }
+    $nullOrEmpty = @('Null', 'Empty')
+    if ($text -match "^equals\(parameters\('(?<name>\w+)'\), null\(\)\)$") { return $Known[$Matches.name] -cin @('NotNull', 'Empty') }
+    if ($text -match "^not\(equals\(parameters\('(?<name>\w+)'\), null\(\)\)\)$") { return $Known[$Matches.name] -ceq 'Null' }
+    if ($text -match "^not\(empty\(parameters\('(?<name>\w+)'\)\)\)$") { return $Known[$Matches.name] -cin $nullOrEmpty }
+    if ($text -match "^not\(empty\(coalesce\(parameters\('(?<name>\w+)'\), create(Object|Array)\(\)\)\)\)$") { return $Known[$Matches.name] -cin $nullOrEmpty }
+    if ($text -match '^and\((?<arguments>.*)\)$') {
+        foreach ($argument in (Split-HciArmArgument -Text $Matches.arguments)) {
+            if (Test-HciConditionFalse -Expression $argument -Known $Known) { return $true }
+        }
+    }
+    return $false
+}
+
+function Get-HciNestedParameterKnowledge {
+    # What is certain about each parameter of a nested template: Null, Empty (an empty literal), NotNull or unknown.
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param (
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Deployment,
+        [Parameter(Mandatory)] [hashtable] $Known
+    )
+
+    function Get-LiteralKnowledge ($Value) {
+        if ($null -eq $Value) { return 'Null' }
+        if ($Value -is [string] -and $Value.StartsWith('[')) { return $null }
+        if (($Value -is [string] -and $Value.Length -eq 0) -or
+            ($Value -is [System.Collections.IDictionary] -and $Value.Count -eq 0) -or
+            ($Value -is [array] -and $Value.Count -eq 0)) { return 'Empty' }
+        return 'NotNull'
+    }
+
+    $result = @{}
+    $template = $Deployment.properties.template
+    $supplied = $Deployment.properties.parameters ?? @{}
+    foreach ($name in @(($template.parameters ?? @{}).Keys)) {
+        $definition = $template.parameters[$name]
+        $knowledge = $null
+        if ($supplied.Contains($name)) {
+            $entry = $supplied[$name]
+            if ($entry -isnot [System.Collections.IDictionary] -or -not $entry.Contains('value')) { continue }
+            $value = $entry.value
+            if ($value -is [string] -and $value -match "^\[parameters\('(?<name>\w+)'\)\]$") {
+                $knowledge = $Known[$Matches.name]
+            } else {
+                $knowledge = Get-LiteralKnowledge $value
+            }
+        } elseif ($definition -is [System.Collections.IDictionary] -and $definition.Contains('defaultValue')) {
+            $knowledge = Get-LiteralKnowledge $definition.defaultValue
+        } elseif ($definition -is [System.Collections.IDictionary] -and $definition.nullable -eq $true) {
+            $knowledge = 'Null'
+        }
+        if ($knowledge) { $result[$name] = $knowledge }
+    }
+    return $result
+}
+
+function Get-HciDeployedResourceType {
+    # Resource types a template may deploy. Only resources that are certainly skipped are left out.
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param (
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Template,
+        [Parameter(Mandatory)] [hashtable] $Known
+    )
+
+    $types = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $resources = $Template.resources
+    $list = $resources -is [System.Collections.IDictionary] ? @($resources.Values) : @($resources)
+    foreach ($resource in $list) {
+        if ($resource -isnot [System.Collections.IDictionary] -or $resource.existing -eq $true) { continue }
+        if ($resource.condition -is [string] -and (Test-HciConditionFalse -Expression $resource.condition -Known $Known)) { continue }
+        if ($resource.condition -is [bool] -and -not $resource.condition) { continue }
+        $count = [string] $resource.copy.count
+        if ($count -match "^\[length\(coalesce\((?<source>parameters|variables)\('(?<name>\w+)'\), createArray\(\)\)\)\]$") {
+            $parameterName = $Matches.name
+            if ($Matches.source -eq 'variables') {
+                $variableName = $Matches.name
+                $parameterName = $null
+                $variable = [string] $Template.variables[$variableName]
+                if ($variable -match "^\[map\(coalesce\(parameters\('(?<name>\w+)'\), createArray\(\)\),") { $parameterName = $Matches.name }
+                # A variable copy loop over a parameter is empty when the parameter is null.
+                foreach ($loop in @($Template.variables.copy)) {
+                    if ($loop -is [System.Collections.IDictionary] -and $loop.name -ceq $variableName -and
+                        [string] $loop.count -match "^\[length\(coalesce\(parameters\('(?<name>\w+)'\), createArray\(\)\)\)\]$") {
+                        $parameterName = $Matches.name
+                    }
+                }
+            }
+            if ($parameterName -and $Known[$parameterName] -cin @('Null', 'Empty')) { continue }
+        }
+        $null = $types.Add([string] $resource.type)
+        if ([string] $resource.type -ieq 'Microsoft.Resources/deployments' -and $resource.properties.template -is [System.Collections.IDictionary]) {
+            $inner = Get-HciNestedParameterKnowledge -Deployment $resource -Known $Known
+            foreach ($type in (Get-HciDeployedResourceType -Template $resource.properties.template -Known $inner)) { $null = $types.Add($type) }
+        }
+    }
+    return [string[]] @($types)
+}
+
+function Assert-HciExternalResourceType {
+    <#
+    .SYNOPSIS
+    Refuse a test whose template could deploy a resource type outside its module's allowlist.
+
+    .DESCRIPTION
+    Role assignments, identities, Key Vaults, deployment scripts and every other type that a module's allowlist doesn't
+    name are refused before the environment is acquired. Azure RBAC stays the real control; this check fails early and
+    makes scope creep visible.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)] [string] $RepoRootPath,
+        [Parameter(Mandatory)] [string] $ModulePath,
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Template
+    )
+
+    $path = Join-Path $RepoRootPath 'utilities' 'e2e-template-assets' 'module-specific' 'azure-stack-hci' 'external-allowed-resource-types.json'
+    $allowlist = Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+    if (-not $allowlist.Contains($ModulePath)) {
+        throw "Module [$ModulePath] has no resource type allowlist for an existing Azure Local instance."
+    }
+    $allowed = @($allowlist[$ModulePath]) + @('Microsoft.Resources/deployments')
+    # The test's own resource group is removed before deployment; the prepared environment is always supplied.
+    $types = @(Get-HciDeployedResourceType -Template $Template -Known @{ preparedHciEnvironment = 'NotNull' } |
+            Where-Object { $_ -ine 'Microsoft.Resources/resourceGroups' })
+    $refused = @($types | Where-Object { $_ -notin $allowed } | Sort-Object -Unique)
+    if ($refused.Count -gt 0) {
+        throw "The test could deploy resource types outside the module's allowlist: [$($refused -join ', ')]."
+    }
+}

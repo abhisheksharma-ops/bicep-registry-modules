@@ -127,6 +127,7 @@ function Initialize-HciExternalTestConsumer {
         -not $definitions.Contains('resourceGroupName') -or -not $definitions.Contains('preparedHciEnvironment')) {
         throw 'This test cannot run on an existing Azure Local instance; it needs the nested environment.'
     }
+    Assert-HciExternalResourceType -RepoRootPath $RepoRootPath -ModulePath $ModulePath -Template $Template
     $parameters = Get-CIParameterMap -TemplateParameters $definitions -TemplateDefinitions ($Template.definitions ?? @{}) `
         -GitHubVariables $GitHubVariables -GitHubSecrets $GitHubSecrets -KeyVaultName $KeyVaultName
     $owner = Get-HciEnvironmentKey -Value "$RunIdentity|$ModulePath|$($TestCase.path)"

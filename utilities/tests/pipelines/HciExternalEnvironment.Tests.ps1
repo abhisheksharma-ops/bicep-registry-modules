@@ -206,5 +206,95 @@ Describe 'Existing Azure Local environment' {
             { Initialize-HciTestConsumer @consumerInput } | Should -Throw '*resource group*'
             Should -Invoke Update-AzTag -Times 0 -Exactly
         }
+
+        It 'Refuses a test with a resource type outside the allowlist before taking the lock' {
+            Add-ReadyEnvironment
+            Mock bicep {
+                $global:LASTEXITCODE = 0
+                @{
+                    parameters = $script:consumerDefinitions
+                    resources  = @{ grant = @{ type = 'Microsoft.Authorization/roleAssignments'; name = 'neutral' } }
+                } | ConvertTo-Json -Depth 5
+            }
+
+            { Initialize-HciTestConsumer @consumerInput } | Should -Throw '*Microsoft.Authorization/roleAssignments*'
+            Should -Invoke Update-AzTag -Times 0 -Exactly
+        }
+    }
+
+    Context 'Resource type allowlist' {
+        BeforeAll {
+            function New-Deployment ([hashtable] $InnerParameters, [hashtable] $Supplied, [object[]] $Resources, [string] $Condition) {
+                $deployment = @{
+                    type = 'Microsoft.Resources/deployments'
+                    properties = @{
+                        parameters = $Supplied
+                        template   = @{ parameters = $InnerParameters; variables = @{}; resources = $Resources }
+                    }
+                }
+                if ($Condition) { $deployment.condition = $Condition }
+                $deployment
+            }
+            function Get-Type ([hashtable] $Template) {
+                @(Get-HciDeployedResourceType -Template $Template -Known @{ preparedHciEnvironment = 'NotNull' } | Sort-Object)
+            }
+            $script:grant = @{ type = 'Microsoft.Authorization/roleAssignments'; name = 'grant' }
+            $script:network = @{ type = 'Microsoft.AzureStackHCI/logicalNetworks'; name = 'network' }
+        }
+
+        It 'Allows the <name> Azure Local test' -ForEach @(
+            @{ name = 'logical-network defaults'; module = 'avm/res/azure-stack-hci/logical-network'; case = 'defaults' }
+            @{ name = 'virtual-machine-instance waf-aligned'; module = 'avm/res/azure-stack-hci/virtual-machine-instance'; case = 'waf-aligned' }
+        ) {
+            $path = Join-Path $RepoRootPath $module 'tests' 'e2e' $case 'main.test.bicep'
+            $template = (bicep build $path --stdout 2>$null) -join [Environment]::NewLine | ConvertFrom-Json -AsHashtable
+
+            { Assert-HciExternalResourceType -RepoRootPath $RepoRootPath -ModulePath $module -Template $template } | Should -Not -Throw
+        }
+
+        It 'Refuses <name>' -ForEach @(
+            @{ name = 'virtual-hard-disk max, which assigns Owner'; module = 'avm/res/azure-stack-hci/virtual-hard-disk'; case = 'max'; expected = '*Microsoft.Authorization/roleAssignments*' }
+            @{ name = 'AKS Arc, which has no allowlist'; module = 'avm/res/hybrid-container-service/provisioned-cluster-instance'; case = 'defaults'; expected = '*no resource type allowlist*' }
+        ) {
+            $path = Join-Path $RepoRootPath $module 'tests' 'e2e' $case 'main.test.bicep'
+            $template = (bicep build $path --stdout 2>$null) -join [Environment]::NewLine | ConvertFrom-Json -AsHashtable
+
+            { Assert-HciExternalResourceType -RepoRootPath $RepoRootPath -ModulePath $module -Template $template } | Should -Throw $expected
+        }
+
+        It 'Leaves out a cold-build deployment that the prepared environment skips' {
+            $template = @{ resources = @(
+                    (New-Deployment -Condition "[equals(parameters('preparedHciEnvironment'), null())]" -Resources @($script:grant))
+                    (New-Deployment -Resources @($script:network))
+                ) }
+
+            Get-Type $template | Should -Be @('Microsoft.AzureStackHCI/logicalNetworks', 'Microsoft.Resources/deployments')
+        }
+
+        It 'Counts a resource whose condition it cannot decide' {
+            $conditional = $script:grant.Clone(); $conditional.condition = "[parameters('assignRoles')]"
+            $template = @{ resources = @((New-Deployment -InnerParameters @{ assignRoles = @{ type = 'bool' } } -Resources @($conditional))) }
+
+            Get-Type $template | Should -Contain 'Microsoft.Authorization/roleAssignments'
+        }
+
+        It 'Leaves out a role assignment loop over <kind>' -ForEach @(
+            @{ kind = 'an unsupplied nullable parameter'; supplied = @{}; definition = @{ type = 'array'; nullable = $true } }
+            @{ kind = 'an empty default'; supplied = @{}; definition = @{ type = 'array'; defaultValue = @() } }
+            @{ kind = 'a parent parameter that is null'; supplied = @{ roleAssignments = @{ value = $null } }; definition = @{ type = 'array'; nullable = $true } }
+        ) {
+            $loop = $script:grant.Clone(); $loop.copy = @{ name = 'grants'; count = "[length(coalesce(parameters('roleAssignments'), createArray()))]" }
+            $template = @{ resources = @((New-Deployment -InnerParameters @{ roleAssignments = $definition } -Supplied $supplied -Resources @($loop))) }
+
+            Get-Type $template | Should -Not -Contain 'Microsoft.Authorization/roleAssignments'
+        }
+
+        It 'Counts a role assignment loop over a supplied list' {
+            $loop = $script:grant.Clone(); $loop.copy = @{ name = 'grants'; count = "[length(coalesce(parameters('roleAssignments'), createArray()))]" }
+            $supplied = @{ roleAssignments = @{ value = @(@{ roleDefinitionIdOrName = 'Owner'; principalId = 'neutral' }) } }
+            $template = @{ resources = @((New-Deployment -InnerParameters @{ roleAssignments = @{ type = 'array'; nullable = $true } } -Supplied $supplied -Resources @($loop))) }
+
+            Get-Type $template | Should -Contain 'Microsoft.Authorization/roleAssignments'
+        }
     }
 }
