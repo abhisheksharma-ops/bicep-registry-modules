@@ -1,11 +1,22 @@
 {
-  "avm/res/azure-stack-hci/logical-network": ["Microsoft.AzureStackHCI/logicalNetworks"],
-  "avm/res/azure-stack-hci/network-interface": ["Microsoft.AzureStackHCI/logicalNetworks", "Microsoft.AzureStackHCI/networkInterfaces"],
-  "avm/res/azure-stack-hci/virtual-hard-disk": ["Microsoft.AzureStackHCI/virtualHardDisks"],
-  "avm/res/azure-stack-hci/marketplace-gallery-image": ["Microsoft.AzureStackHCI/marketplaceGalleryImages"],
-  "avm/res/azure-stack-hci/virtual-machine-instance": [
-    "Microsoft.AzureStackHCI/marketplaceGalleryImages",
-    "Microsoft.AzureStackHCI/virtualMachineInstances",
-    "Microsoft.HybridCompute/machines"
-  ]
+  "avm/res/azure-stack-hci/logical-network": {
+    "resourceTypes": ["Microsoft.AzureStackHCI/logicalNetworks"]
+  },
+  "avm/res/azure-stack-hci/network-interface": {
+    "resourceTypes": ["Microsoft.AzureStackHCI/logicalNetworks", "Microsoft.AzureStackHCI/networkInterfaces"]
+  },
+  "avm/res/azure-stack-hci/virtual-hard-disk": {
+    "resourceTypes": ["Microsoft.AzureStackHCI/virtualHardDisks"]
+  },
+  "avm/res/azure-stack-hci/marketplace-gallery-image": {
+    "resourceTypes": ["Microsoft.AzureStackHCI/marketplaceGalleryImages"]
+  },
+  "avm/res/azure-stack-hci/virtual-machine-instance": {
+    "resourceTypes": [
+      "Microsoft.AzureStackHCI/marketplaceGalleryImages",
+      "Microsoft.AzureStackHCI/virtualMachineInstances",
+      "Microsoft.HybridCompute/machines"
+    ],
+    "identityResourceTypes": ["Microsoft.HybridCompute/machines"]
+  }
 }

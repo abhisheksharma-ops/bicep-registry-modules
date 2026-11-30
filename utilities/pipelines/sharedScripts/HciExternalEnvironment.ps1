@@ -364,7 +364,8 @@ function Get-HciDeployedResourceType {
     [OutputType([string[]])]
     param (
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Template,
-        [Parameter(Mandatory)] [hashtable] $Known
+        [Parameter(Mandatory)] [hashtable] $Known,
+        [int] $Depth = 0
     )
 
     $types = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -392,10 +393,21 @@ function Get-HciDeployedResourceType {
             }
             if ($parameterName -and $Known[$parameterName] -cin @('Null', 'Empty')) { continue }
         }
-        $null = $types.Add([string] $resource.type)
-        if ([string] $resource.type -ieq 'Microsoft.Resources/deployments' -and $resource.properties.template -is [System.Collections.IDictionary]) {
+        $type = [string] $resource.type
+        $null = $types.Add($type)
+        # Markers that no allowlist names refuse what this check can't follow or doesn't permit by type alone.
+        if ($resource.Contains('identity') -and $null -ne $resource.identity) { $null = $types.Add("$type (identity)") }
+        if ($type -ieq 'Microsoft.Resources/deployments') {
+            if ($resource.properties.template -isnot [System.Collections.IDictionary]) {
+                $null = $types.Add('Microsoft.Resources/deployments (linked template)')
+                continue
+            }
+            # The scope conversion checks the top-level deployments; inner deployments must stay in their parent's scope.
+            if ($Depth -gt 0 -and @('subscriptionId', 'resourceGroup', 'scope', 'managementGroup' | Where-Object { $resource.Contains($_) }).Count -gt 0) {
+                $null = $types.Add('Microsoft.Resources/deployments (other scope)')
+            }
             $inner = Get-HciNestedParameterKnowledge -Deployment $resource -Known $Known
-            foreach ($type in (Get-HciDeployedResourceType -Template $resource.properties.template -Known $inner)) { $null = $types.Add($type) }
+            foreach ($innerType in (Get-HciDeployedResourceType -Template $resource.properties.template -Known $inner -Depth ($Depth + 1))) { $null = $types.Add($innerType) }
         }
     }
     return [string[]] @($types)
@@ -408,8 +420,12 @@ function Assert-HciExternalResourceType {
 
     .DESCRIPTION
     Role assignments, identities, Key Vaults, deployment scripts and every other type that a module's allowlist doesn't
-    name are refused before the environment is acquired. Azure RBAC stays the real control; this check fails early and
-    makes scope creep visible.
+    name are refused before the environment is acquired. So are linked templates, which can't be inspected, nested
+    deployments into another scope, and managed identities on types the allowlist doesn't name for them. Azure RBAC
+    stays the real control; this check fails early and makes scope creep visible.
+
+    .PARAMETER Template
+    The test template converted to resource-group scope.
     #>
     [CmdletBinding()]
     param (
@@ -423,10 +439,11 @@ function Assert-HciExternalResourceType {
     if (-not $allowlist.Contains($ModulePath)) {
         throw "Module [$ModulePath] has no resource type allowlist for an existing Azure Local instance."
     }
-    $allowed = @($allowlist[$ModulePath]) + @('Microsoft.Resources/deployments')
-    # The test's own resource group is removed before deployment; the prepared environment is always supplied.
-    $types = @(Get-HciDeployedResourceType -Template $Template -Known @{ preparedHciEnvironment = 'NotNull' } |
-            Where-Object { $_ -ine 'Microsoft.Resources/resourceGroups' })
+    $entry = $allowlist[$ModulePath]
+    $allowed = @($entry.resourceTypes) + @('Microsoft.Resources/deployments') +
+        @(@($entry.identityResourceTypes) | Where-Object { $_ } | ForEach-Object { "$_ (identity)" })
+    # The prepared environment is always supplied.
+    $types = @(Get-HciDeployedResourceType -Template $Template -Known @{ preparedHciEnvironment = 'NotNull' })
     $refused = @($types | Where-Object { $_ -notin $allowed } | Sort-Object -Unique)
     if ($refused.Count -gt 0) {
         throw "The test could deploy resource types outside the module's allowlist: [$($refused -join ', ')]."

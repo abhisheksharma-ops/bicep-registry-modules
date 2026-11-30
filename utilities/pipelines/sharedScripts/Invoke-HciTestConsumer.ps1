@@ -1,5 +1,6 @@
 . (Join-Path $PSScriptRoot 'HciTestEnvironment.ps1')
 . (Join-Path $PSScriptRoot 'HciExternalEnvironment.ps1')
+. (Join-Path $PSScriptRoot 'ConvertTo-ResourceGroupScopeTemplate.ps1')
 . (Join-Path $PSScriptRoot 'Get-CIParameterMap.ps1')
 . (Join-Path $PSScriptRoot 'Get-ModuleDeploymentData.ps1')
 . (Join-Path $PSScriptRoot '..' 'e2eValidation' 'resourceRemoval' 'helper' 'Remove-Deployment.ps1')
@@ -127,7 +128,17 @@ function Initialize-HciExternalTestConsumer {
         -not $definitions.Contains('resourceGroupName') -or -not $definitions.Contains('preparedHciEnvironment')) {
         throw 'This test cannot run on an existing Azure Local instance; it needs the nested environment.'
     }
-    Assert-HciExternalResourceType -RepoRootPath $RepoRootPath -ModulePath $ModulePath -Template $Template
+    # Refuse scope, type and identity problems before the lock is taken, so a refused test can't block the environment.
+    $compiledFile = Join-Path (Split-Path $DataFile) 'avm-hci-scope-check.compiled.json'
+    $convertedFile = Join-Path (Split-Path $DataFile) 'avm-hci-scope-check.json'
+    try {
+        $Template | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $compiledFile -Encoding utf8NoBOM
+        $null = ConvertTo-ResourceGroupScopeTemplate -TemplateFilePath $compiledFile -OutputFilePath $convertedFile
+        $converted = Get-Content -LiteralPath $convertedFile -Raw | ConvertFrom-Json -AsHashtable
+    } finally {
+        Remove-Item -LiteralPath $compiledFile, $convertedFile -Force -ErrorAction SilentlyContinue
+    }
+    Assert-HciExternalResourceType -RepoRootPath $RepoRootPath -ModulePath $ModulePath -Template $converted
     $parameters = Get-CIParameterMap -TemplateParameters $definitions -TemplateDefinitions ($Template.definitions ?? @{}) `
         -GitHubVariables $GitHubVariables -GitHubSecrets $GitHubSecrets -KeyVaultName $KeyVaultName
     $owner = Get-HciEnvironmentKey -Value "$RunIdentity|$ModulePath|$($TestCase.path)"

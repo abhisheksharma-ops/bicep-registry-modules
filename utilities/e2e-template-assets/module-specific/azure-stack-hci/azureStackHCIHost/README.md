@@ -58,7 +58,7 @@ Instead of the nested environment that `platform.hci.prepare.yml` builds, the mo
    - On the custom location only: `Microsoft.ExtendedLocation/customLocations/read` and `Microsoft.ExtendedLocation/customLocations/deploy/action`.
    - On the test group: resource group and deployment read, write, delete and validate actions, `Microsoft.Authorization/locks/read`, and the read, write and delete actions of the module under test.
 
-   The CI needs no role that can grant permissions. Tests that create role assignments, identities, Key Vaults or deployment scripts keep their `.e2eignore` and run outside the CI. Before taking the lock, the consumer also compares the resource types a test could deploy with the module's list in `external-allowed-resource-types.json` and refuses anything else.
+   The CI needs no role that can grant permissions. Tests that create role assignments, identities, Key Vaults or deployment scripts keep their `.e2eignore` and run outside the CI. Before taking the lock, the consumer converts the test to resource-group scope and compares what it could deploy with the module's entry in `external-allowed-resource-types.json`. It refuses any other resource type, linked templates, nested deployments into another scope, and managed identities on types the entry doesn't name for them.
 
 Cleanup never removes the control group or anything in the custom location's resource group. After a failed or uncertain test, the lock stays taken until an operator empties the test group and resets the tags.
 

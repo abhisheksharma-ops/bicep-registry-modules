@@ -157,7 +157,22 @@ Describe 'Existing Azure Local environment' {
                 ExistingFoundation  = $script:foundationJson
             }
             $script:consumerDefinitions = @{ resourceGroupName = @{ type = 'string' }; preparedHciEnvironment = @{ type = 'object' } }
-            Mock bicep { $global:LASTEXITCODE = 0; @{ parameters = $script:consumerDefinitions } | ConvertTo-Json -Depth 5 }
+            $script:consumerResources = [ordered]@{
+                resourceGroup  = @{ type = 'Microsoft.Resources/resourceGroups'; apiVersion = '2024-03-01'; name = "[parameters('resourceGroupName')]"; location = 'westeurope' }
+                testDeployment = @{
+                    type = 'Microsoft.Resources/deployments'; apiVersion = '2025-04-01'; name = 'neutral-test'
+                    resourceGroup = "[parameters('resourceGroupName')]"; dependsOn = @('resourceGroup')
+                    properties = @{ mode = 'Incremental'; template = @{ resources = @(@{ type = 'Microsoft.AzureStackHCI/logicalNetworks'; apiVersion = '2025-09-01-preview'; name = 'neutral' }) } }
+                }
+            }
+            Mock bicep {
+                $global:LASTEXITCODE = 0
+                @{
+                    '$schema'  = 'https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#'
+                    parameters = $script:consumerDefinitions
+                    resources  = $script:consumerResources
+                } | ConvertTo-Json -Depth 20
+            }
         }
 
         It 'Deploys into the test group, protects the control and lab groups and releases the lock' {
@@ -209,15 +224,17 @@ Describe 'Existing Azure Local environment' {
 
         It 'Refuses a test with a resource type outside the allowlist before taking the lock' {
             Add-ReadyEnvironment
-            Mock bicep {
-                $global:LASTEXITCODE = 0
-                @{
-                    parameters = $script:consumerDefinitions
-                    resources  = @{ grant = @{ type = 'Microsoft.Authorization/roleAssignments'; name = 'neutral' } }
-                } | ConvertTo-Json -Depth 5
-            }
+            $script:consumerResources.testDeployment.properties.template.resources += @{ type = 'Microsoft.Authorization/roleAssignments'; name = 'neutral' }
 
             { Initialize-HciTestConsumer @consumerInput } | Should -Throw '*Microsoft.Authorization/roleAssignments*'
+            Should -Invoke Update-AzTag -Times 0 -Exactly
+        }
+
+        It 'Refuses a test that deploys outside the test group before taking the lock' {
+            Add-ReadyEnvironment
+            $script:consumerResources.testDeployment.resourceGroup = 'other-group'
+
+            { Initialize-HciTestConsumer @consumerInput } | Should -Throw '*test resource group*'
             Should -Invoke Update-AzTag -Times 0 -Exactly
         }
     }
@@ -246,8 +263,9 @@ Describe 'Existing Azure Local environment' {
             @{ name = 'logical-network defaults'; module = 'avm/res/azure-stack-hci/logical-network'; case = 'defaults' }
             @{ name = 'virtual-machine-instance waf-aligned'; module = 'avm/res/azure-stack-hci/virtual-machine-instance'; case = 'waf-aligned' }
         ) {
-            $path = Join-Path $RepoRootPath $module 'tests' 'e2e' $case 'main.test.bicep'
-            $template = (bicep build $path --stdout 2>$null) -join [Environment]::NewLine | ConvertFrom-Json -AsHashtable
+            $converted = Join-Path $TestDrive 'converted.json'
+            $null = ConvertTo-ResourceGroupScopeTemplate -TemplateFilePath (Join-Path $RepoRootPath $module 'tests' 'e2e' $case 'main.test.bicep') -OutputFilePath $converted
+            $template = Get-Content -LiteralPath $converted -Raw | ConvertFrom-Json -AsHashtable
 
             { Assert-HciExternalResourceType -RepoRootPath $RepoRootPath -ModulePath $module -Template $template } | Should -Not -Throw
         }
@@ -256,10 +274,31 @@ Describe 'Existing Azure Local environment' {
             @{ name = 'virtual-hard-disk max, which assigns Owner'; module = 'avm/res/azure-stack-hci/virtual-hard-disk'; case = 'max'; expected = '*Microsoft.Authorization/roleAssignments*' }
             @{ name = 'AKS Arc, which has no allowlist'; module = 'avm/res/hybrid-container-service/provisioned-cluster-instance'; case = 'defaults'; expected = '*no resource type allowlist*' }
         ) {
-            $path = Join-Path $RepoRootPath $module 'tests' 'e2e' $case 'main.test.bicep'
-            $template = (bicep build $path --stdout 2>$null) -join [Environment]::NewLine | ConvertFrom-Json -AsHashtable
+            $converted = Join-Path $TestDrive 'converted.json'
+            $null = ConvertTo-ResourceGroupScopeTemplate -TemplateFilePath (Join-Path $RepoRootPath $module 'tests' 'e2e' $case 'main.test.bicep') -OutputFilePath $converted
+            $template = Get-Content -LiteralPath $converted -Raw | ConvertFrom-Json -AsHashtable
 
             { Assert-HciExternalResourceType -RepoRootPath $RepoRootPath -ModulePath $module -Template $template } | Should -Throw $expected
+        }
+
+        It 'Marks <kind>' -ForEach @(
+            @{ kind = 'a linked template'; marker = 'Microsoft.Resources/deployments (linked template)'; resource = @{ type = 'Microsoft.Resources/deployments'; properties = @{ templateLink = @{ uri = 'https://example.org/template.json' } } } }
+            @{ kind = 'a nested deployment into another group'; marker = 'Microsoft.Resources/deployments (other scope)'; resource = @{ type = 'Microsoft.Resources/deployments'; resourceGroup = 'other'; properties = @{ template = @{ resources = @() } } } }
+            @{ kind = 'a nested subscription-scope deployment'; marker = 'Microsoft.Resources/deployments (other scope)'; resource = @{ type = 'Microsoft.Resources/deployments'; subscriptionId = '[subscription().subscriptionId]'; location = 'westeurope'; properties = @{ template = @{ resources = @() } } } }
+            @{ kind = 'a nested resource group'; marker = 'Microsoft.Resources/resourceGroups'; resource = @{ type = 'Microsoft.Resources/resourceGroups'; name = 'nested' } }
+            @{ kind = 'a managed identity'; marker = 'Microsoft.AzureStackHCI/logicalNetworks (identity)'; resource = @{ type = 'Microsoft.AzureStackHCI/logicalNetworks'; identity = @{ type = 'SystemAssigned' } } }
+        ) {
+            $template = @{ resources = @((New-Deployment -Resources @($resource))) }
+
+            Get-Type $template | Should -Contain $marker
+        }
+
+        It 'Refuses a managed identity unless the module''s allowlist names its type' {
+            $machine = @{ type = 'Microsoft.HybridCompute/machines'; identity = @{ type = 'SystemAssigned' } }
+            $template = @{ resources = @((New-Deployment -Resources @($machine))) }
+
+            { Assert-HciExternalResourceType -RepoRootPath $RepoRootPath -ModulePath 'avm/res/azure-stack-hci/virtual-machine-instance' -Template $template } | Should -Not -Throw
+            { Assert-HciExternalResourceType -RepoRootPath $RepoRootPath -ModulePath 'avm/res/azure-stack-hci/logical-network' -Template $template } | Should -Throw '*(identity)*'
         }
 
         It 'Leaves out a cold-build deployment that the prepared environment skips' {
