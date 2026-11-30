@@ -98,6 +98,7 @@ jobs:
           HCI_RUN_IDENTITY: ${{ github.repository }}|${{ github.run_id }}|${{ github.run_attempt }}
           AVM_CI_VARIABLES: ${{ toJSON(vars) }}
           AVM_CI_SECRETS: ${{ toJSON(secrets) }}
+          HCI_EXISTING_FOUNDATION: ${{ secrets.HCI_EXISTING_FOUNDATION }}
         with:
           azPSVersion: "latest"
           inlineScript: |
@@ -106,7 +107,13 @@ jobs:
             Initialize-HciTestConsumer -RepoRootPath $env:GITHUB_WORKSPACE -ModulePath $env:MODULE_PATH `
               -TestCase (ConvertFrom-Json $env:TEST_CASE -AsHashtable) -TestSubscriptionIds $env:TEST_SUBSCRIPTION_IDS `
               -TenantId $env:VALIDATE_TENANT_ID -RunIdentity $env:HCI_RUN_IDENTITY -RunnerTempPath $env:RUNNER_TEMP `
-              -GitHubVariables $env:AVM_CI_VARIABLES -GitHubSecrets $env:AVM_CI_SECRETS -KeyVaultName $env:CI_KEY_VAULT_NAME
+              -GitHubVariables $env:AVM_CI_VARIABLES -GitHubSecrets $env:AVM_CI_SECRETS -KeyVaultName $env:CI_KEY_VAULT_NAME `
+              -ExistingFoundation $env:HCI_EXISTING_FOUNDATION
+            if ($env:HCI_EXISTING_FOUNDATION) {
+              # A pinned region avoids the subscription-scope region lookup; the tests enforce this region anyway.
+              $config = Get-HciExternalEnvironmentConfig -RepoRootPath $env:GITHUB_WORKSPACE
+              "resourceLocation=$($config.location)" >> $env:GITHUB_OUTPUT
+            }
       - name: "Run deployment validation"
         id: deployment
         if: steps.hci-consumer.outcome == 'success'
@@ -119,7 +126,7 @@ jobs:
           subscriptionKey: ${{ fromJson(inputs.testCase).subscriptionKey }}
           managementGroupId: ${{ vars.VALIDATE_MANAGEMENT_GROUP_ID || vars.ARM_MGMTGROUP_ID || secrets.VALIDATE_MANAGEMENT_GROUP_ID || secrets.ARM_MGMTGROUP_ID }}
           removeDeployment: "true"
-          customLocation: ${{ fromJson(inputs.workflowInput).customLocation }}
+          customLocation: ${{ fromJson(inputs.workflowInput).customLocation || steps.hci-consumer.outputs.resourceLocation }}
           githubVariables: ${{ toJSON(vars) }}
           githubSecrets: ${{ toJSON(secrets) }}
           deploymentDataFile: ${{ runner.temp }}/avm-module-deployment-data.json

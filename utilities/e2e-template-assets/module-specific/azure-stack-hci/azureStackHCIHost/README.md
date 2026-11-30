@@ -45,6 +45,22 @@ To use this Bicep module, you'll need to download a copy then supply values for 
 1. Run the Bicep deployment. For example: `az deployment group create -f .\avm\utilities\e2e-template-assets\templates\azure-stack-hci\modules\azureStackHCIHost\hciHostDeployment.bicep`
 1. When the deployment completes, the HCI nodes will be ready for an HCI cluster to be deployed on them. For example, you could use the Bicep module at this path `avm\res\azure-stack-hci\cluster\main.bicep` or using the Azure Portal.
 
+## Running the CI tests on an existing Azure Local instance
+
+Instead of the nested environment that `platform.hci.prepare.yml` builds, the module workflows can test on an existing Azure Local instance. The CI then needs no subscription-scope permission and never creates or deletes resource groups. An administrator prepares, once:
+
+1. A control resource group named as `controlResourceGroupName` in `environment.json`, with the tags `avm-environment=azure-local-external`, `avm-state=Idle` and `avm-active-owner` (empty). The CI uses these tags as a lock, so only one test runs at a time.
+1. An empty test resource group `rg-avm-ci-azure-local-test` in the region of `environment.json`. Every test deploys into it at resource-group scope, and cleanup empties it again.
+1. The environment secret `HCI_EXISTING_FOUNDATION`: a JSON object with `customLocationResourceId` and `vSwitchName` of the existing instance, and optionally `kubernetesVersion`. The custom location must be in the test subscription and outside the two CI groups.
+1. Custom roles for the CI identity, with explicit actions only:
+   - On the control group: `Microsoft.Resources/subscriptions/resourceGroups/read` and `Microsoft.Resources/tags/write`.
+   - On the custom location only: `Microsoft.ExtendedLocation/customLocations/read` and `Microsoft.ExtendedLocation/customLocations/deploy/action`.
+   - On the test group: resource group and deployment read, write, delete and validate actions, `Microsoft.Authorization/locks/read`, and the read, write and delete actions of the module under test.
+
+   The CI needs no role that can grant permissions. Tests that create role assignments, identities, Key Vaults or deployment scripts keep their `.e2eignore` and run outside the CI.
+
+Cleanup never removes the control group or anything in the custom location's resource group. After a failed or uncertain test, the lock stays taken until an operator empties the test group and resets the tags.
+
 ## Using this template for an end-to-end HCI cluster deployment in Azure
 
 This walkthrough deploys a standalone cluster. Shared CI infrastructure is prepared separately by `platform.hci.prepare.yml`; ordinary CI tests validate and use the prepared environment.

@@ -1,4 +1,5 @@
 . (Join-Path $PSScriptRoot 'HciTestEnvironment.ps1')
+. (Join-Path $PSScriptRoot 'HciExternalEnvironment.ps1')
 . (Join-Path $PSScriptRoot 'Get-CIParameterMap.ps1')
 . (Join-Path $PSScriptRoot 'Get-ModuleDeploymentData.ps1')
 . (Join-Path $PSScriptRoot '..' 'e2eValidation' 'resourceRemoval' 'helper' 'Remove-Deployment.ps1')
@@ -15,7 +16,9 @@ function Initialize-HciTestConsumer {
         [Parameter(Mandatory)] [string] $RunnerTempPath,
         [string] $GitHubVariables = '{}',
         [string] $GitHubSecrets = '{}',
-        [string] $KeyVaultName
+        [string] $KeyVaultName,
+        # JSON with the custom location and virtual switch of an existing Azure Local instance; empty for the nested environment.
+        [string] $ExistingFoundation
     )
 
     if ($TestCase.e2eIgnore -eq $true) { throw 'An ignored test cannot acquire shared environment ownership.' }
@@ -50,6 +53,13 @@ function Initialize-HciTestConsumer {
     }
     $definitions = $template.parameters ?? @{}
     $imageOnly = $ModulePath -ceq 'avm/res/azure-stack-hci/cluster'
+    if (-not [string]::IsNullOrEmpty($ExistingFoundation)) {
+        Initialize-HciExternalTestConsumer -RepoRootPath $RepoRootPath -ModulePath $ModulePath -TestCase $TestCase `
+            -SubscriptionId $subscription.id -TenantId $TenantId -RunIdentity $RunIdentity -Template $template `
+            -ContextFile $contextFile -DataFile $dataFile -GitHubVariables $GitHubVariables -GitHubSecrets $GitHubSecrets `
+            -KeyVaultName $KeyVaultName -ExistingFoundation $ExistingFoundation
+        return
+    }
     if (-not $definitions.ContainsKey('resourceGroupName') -or
         ($imageOnly -and -not $definitions.ContainsKey('hciHostImageReferenceId')) -or
         (-not $imageOnly -and -not $definitions.ContainsKey('preparedHciEnvironment'))) {
@@ -94,6 +104,60 @@ function Initialize-HciTestConsumer {
         -TemplateParameters $definitions -TemplateDefinitions ($template.definitions ?? @{})
 }
 
+function Initialize-HciExternalTestConsumer {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)] [string] $RepoRootPath,
+        [Parameter(Mandatory)] [string] $ModulePath,
+        [Parameter(Mandatory)] [hashtable] $TestCase,
+        [Parameter(Mandatory)] [guid] $SubscriptionId,
+        [Parameter(Mandatory)] [guid] $TenantId,
+        [Parameter(Mandatory)] [string] $RunIdentity,
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Template,
+        [Parameter(Mandatory)] [string] $ContextFile,
+        [Parameter(Mandatory)] [string] $DataFile,
+        [string] $GitHubVariables = '{}',
+        [string] $GitHubSecrets = '{}',
+        [string] $KeyVaultName,
+        [Parameter(Mandatory)] [string] $ExistingFoundation
+    )
+
+    $definitions = $Template.parameters ?? @{}
+    if ($ModulePath -ceq 'avm/res/azure-stack-hci/cluster' -or
+        -not $definitions.Contains('resourceGroupName') -or -not $definitions.Contains('preparedHciEnvironment')) {
+        throw 'This test cannot run on an existing Azure Local instance; it needs the nested environment.'
+    }
+    $parameters = Get-CIParameterMap -TemplateParameters $definitions -TemplateDefinitions ($Template.definitions ?? @{}) `
+        -GitHubVariables $GitHubVariables -GitHubSecrets $GitHubSecrets -KeyVaultName $KeyVaultName
+    $owner = Get-HciEnvironmentKey -Value "$RunIdentity|$ModulePath|$($TestCase.path)"
+    $context = Get-HciExternalEnvironmentContext -RepoRootPath $RepoRootPath -SubscriptionId $SubscriptionId `
+        -TenantId $TenantId -Owner $owner -ExistingFoundation $ExistingFoundation
+    $testGroupName = $context.Config.testResourceGroupName
+    if ($parameters.resourceGroupName -and $parameters.resourceGroupName -cne $testGroupName) {
+        throw 'Reserved Azure Local tests cannot override their test resource group.'
+    }
+    $context | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $ContextFile -Encoding utf8NoBOM
+
+    $foundation = Enter-HciExternalEnvironmentTest -Context $context
+    @{
+        parameterOverrides          = @{
+            resourceGroupName      = $testGroupName
+            preparedHciEnvironment = @{
+                customLocationResourceId = $foundation.customLocationResourceId
+                vSwitchName              = $foundation.vSwitchName
+                kubernetesVersion        = $foundation.kubernetesVersion
+            } | ConvertTo-Json -Compress
+        }
+        # Cleanup never touches the lock or the Azure Local instance, and only empties the test group.
+        protectedResourceIds        = @($context.ControlResourceGroupId, $foundation.resourceGroupId)
+        retainedResourceGroupIds    = @($context.TestResourceGroupId)
+        deploymentResourceGroupName = $testGroupName
+    } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $DataFile -Encoding utf8NoBOM
+    $data = Get-ModuleDeploymentData -FilePath $DataFile
+    $null = Resolve-ModuleDeploymentParameterOverride -ParameterOverrides $data.ParameterOverrides `
+        -TemplateParameters $definitions -TemplateDefinitions ($Template.definitions ?? @{})
+}
+
 function Complete-HciTestConsumer {
     [CmdletBinding()]
     param (
@@ -106,6 +170,16 @@ function Complete-HciTestConsumer {
         throw "Shared environment ownership is retained: deployment outcome [$DeploymentOutcome], cleanup status [$CleanupStatus]. Resolve the failed or unconfirmed test before reuse."
     }
     $context = Get-Content -LiteralPath $ContextFile -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable
+    if ($context.Mode -ceq 'External') {
+        $root = "/subscriptions/$($context.SubscriptionId)/resourceGroups"
+        if ($context.Owner -cnotmatch '^[a-f0-9]{64}$' -or $context.Config -isnot [System.Collections.IDictionary] -or
+            $context.TestResourceGroupId -cne "$root/$($context.Config.testResourceGroupName)" -or
+            $context.ControlResourceGroupId -cne "$root/$($context.Config.controlResourceGroupName)") {
+            throw 'The consumer context does not identify its test and control resource groups.'
+        }
+        Exit-HciExternalEnvironment -Context $context
+        return
+    }
     if ($context.Owner -cnotmatch '^[a-f0-9]{64}$' -or
         $context.TestResourceGroupId -cne "/subscriptions/$($context.SubscriptionId)/resourceGroups/dep-avm-hci-$($context.Owner.Substring(0, 20))") {
         throw 'The consumer context does not identify its exact disposable resource group.'
